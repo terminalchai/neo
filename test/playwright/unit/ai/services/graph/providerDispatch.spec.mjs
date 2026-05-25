@@ -28,11 +28,51 @@ test.describe('buildGraphProvider (#11965 Sub-2 cycle-3)', () => {
     test('throws for unsupported modelProvider (no silent fallback)', () => {
         expect(() => buildGraphProvider({
             modelProvider: 'bogus-provider'
-        })).toThrow(/buildGraphProvider: unsupported modelProvider 'bogus-provider'.*Expected one of.*ollama.*openAiCompatible/);
+        })).toThrow(/buildGraphProvider: unsupported modelProvider 'bogus-provider'.*Expected one of.*gemini.*ollama.*openAiCompatible/);
 
         expect(() => buildGraphProvider({
-            modelProvider: 'gemini' // gemini is not supported for graph dispatch (Sub-3 scope)
-        })).toThrow(/buildGraphProvider: unsupported modelProvider 'gemini'/);
+            modelProvider: 'mystery'
+        })).toThrow(/buildGraphProvider: unsupported modelProvider 'mystery'/);
+    });
+
+    test('modelProvider=gemini throws explicitly when GEMINI_API_KEY is missing', () => {
+        expect(() => buildGraphProvider({
+            modelProvider: 'gemini',
+            geminiApiKey : null,
+            geminiClientFactory: () => { throw new Error('factory should not be called when key missing'); }
+        })).toThrow(/modelProvider='gemini' requires GEMINI_API_KEY/);
+    });
+
+    test('modelProvider=gemini returns adapter exposing generate() with {content, raw} envelope', async () => {
+        const factoryCalls = [];
+        const fakeGeminiModel = {
+            async generateContent(prompt) {
+                return {
+                    response: {text: () => `gemini-content-for: ${prompt}`}
+                };
+            }
+        };
+
+        const provider = buildGraphProvider({
+            modelProvider     : 'gemini',
+            geminiApiKey      : 'fake-key',
+            geminiModelName   : 'gemini-2.5-flash',
+            geminiClientFactory: (apiKey, modelName) => {
+                factoryCalls.push({apiKey, modelName});
+                return fakeGeminiModel;
+            }
+        });
+
+        expect(typeof provider.generate).toBe('function');
+        expect(factoryCalls).toEqual([{apiKey: 'fake-key', modelName: 'gemini-2.5-flash'}]);
+
+        const result = await provider.generate('topology prompt');
+
+        // Adapter normalizes Gemini's `{response: {text()}}` to `{content, raw}` shape
+        // matching ollama/openAiCompatible — so graph services don't need provider-specific
+        // branches at the callsite.
+        expect(result.content).toBe('gemini-content-for: topology prompt');
+        expect(result.raw).toBeDefined();
     });
 
     test('modelProvider=ollama instantiates native Ollama provider with config', () => {

@@ -96,7 +96,8 @@ DO NOT output markdown, \`\`\`json blocks, or any other explanations. Provide pu
             const provider = buildGraphProvider({
                 modelProvider         : aiConfig.modelProvider,
                 ollamaConfig          : aiConfig.ollama,
-                openAiCompatibleConfig: aiConfig.openAiCompatible
+                openAiCompatibleConfig: aiConfig.openAiCompatible,
+                geminiModelName       : aiConfig.modelName
             });
 
             // Format boundaries securely
@@ -357,7 +358,8 @@ DO NOT output markdown, \`\`\`json blocks, or any other explanations. Provide pu
             const provider = buildGraphProvider({
                 modelProvider         : aiConfig.modelProvider,
                 ollamaConfig          : aiConfig.ollama,
-                openAiCompatibleConfig: aiConfig.openAiCompatible
+                openAiCompatibleConfig: aiConfig.openAiCompatible,
+                geminiModelName       : aiConfig.modelName
             });
 
             const messages = [

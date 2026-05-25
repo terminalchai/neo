@@ -57,7 +57,8 @@ ${contextText}
             const provider = buildGraphProvider({
                 modelProvider         : aiConfig.modelProvider,
                 ollamaConfig          : aiConfig.ollama,
-                openAiCompatibleConfig: aiConfig.openAiCompatible
+                openAiCompatibleConfig: aiConfig.openAiCompatible,
+                geminiModelName       : aiConfig.modelName
             });
 
             const result = await provider.generate(prompt);
