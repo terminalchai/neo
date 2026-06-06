@@ -10,8 +10,17 @@ import {getDueTask as getSwarmHeartbeatDueTask}      from './swarmHeartbeat.mjs'
  *
  * Each descriptor maps a logical scheduling lane to:
  *   - `taskName`         — stable identity for state, lease, and health-record keying
- *   - `executionKind`    — dispatch discriminator for `Orchestrator#execute(winner)`
- *   - `maintenanceClass` — backpressure-policy bucket for `pickNextCandidate`
+ *   - `executionKind`    — dispatch discriminator for `Orchestrator#execute(winner)` (HOW-dispatched)
+ *   - `maintenanceClass` — backpressure-policy bucket for `pickNextCandidate` (backpressure bucket)
+ *   - `deploymentScope`  — deployment-eligibility axis for `filterDeploymentEligibility` (WHERE-eligible):
+ *                          `'local-only'` (never in cloud) | `'cloud-safe'` (anywhere; default) |
+ *                          `'cloud-only'` (cloud only). ORTHOGONAL to `executionKind` (HOW) and
+ *                          `maintenanceClass` (backpressure) — do not overload those. The picker's
+ *                          deployment gate reads this against `policyContext.deploymentMode`, whose
+ *                          value is the SAME `AiConfig.orchestrator.deploymentMode` SSOT that
+ *                          `Orchestrator.resolveDeploymentEnabled`/`resolveCloudOnlyEnabled` read, so
+ *                          the picker-filter and the descriptor's own `enables.*` daemon-getter gate
+ *                          (where one exists) stay consistent-by-construction. Absent → `'cloud-safe'`.
  *   - `backpressure`     — interaction rule with concurrent heavy maintenance
  *   - `dependencies`     — task names that must NOT be running before this one starts
  *   - `getDueTask`       — pure-function trigger projection (no I/O, no state writes)
@@ -35,6 +44,7 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'summary',
         executionKind   : 'supervised-child-process',
         maintenanceClass: 'continuous',
+        deploymentScope : 'cloud-safe',
         backpressure    : 'none',
         dependencies    : [],
         getDueTask({db, state, now, intervals, hooks}) {
@@ -51,6 +61,14 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'kbSync',
         executionKind   : 'supervised-child-process',
         maintenanceClass: 'heavy',
+        // 'cloud-safe', NOT 'local-only': KB-sync is a cloud-CAPABLE lane that merely defaults off
+        // in cloud. Its `localOnly.kbSyncEnabled` override (consumed via `enables.kbSync` below)
+        // lets a cloud operator opt it back in. `deploymentScope` is a STATIC field — it cannot see
+        // that override; tagging this 'local-only' would HARD-drop kbSync in cloud even when the
+        // operator re-enabled it, drifting the static picker-gate from the override-aware getter.
+        // The override-aware suppression already lives in `enables.kbSync`; the picker gate is for
+        // lanes that must NEVER run in cloud regardless of config (see swarm-heartbeat).
+        deploymentScope : 'cloud-safe',
         backpressure    : 'exclusive-heavy',
         dependencies    : [],
         getDueTask({state, now, intervals, enables}) {
@@ -71,6 +89,7 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'backup',
         executionKind   : 'supervised-child-process',
         maintenanceClass: 'heavy',
+        deploymentScope : 'cloud-safe',
         backpressure    : 'exclusive-heavy',
         dependencies    : [],
         getDueTask({state, now, intervals}) {
@@ -85,6 +104,11 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'primary-dev-sync',
         executionKind   : 'service-runner',
         maintenanceClass: 'continuous',
+        // 'cloud-safe', NOT 'local-only': same rationale as kbSync. The lane is `resolveDeploymentEnabled`-
+        // gated (defaults off in cloud) but cloud-RE-ENABLABLE via `localOnly.primaryDevSyncEnabled`,
+        // consumed through `enables.primaryDevSync` below. A static 'local-only' would drift from that
+        // override-aware getter. The override-aware off-in-cloud suppression already lives in the getter.
+        deploymentScope : 'cloud-safe',
         backpressure    : 'none',
         dependencies    : [],
         getDueTask({state, now, intervals, enables}) {
@@ -100,6 +124,7 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'dream',
         executionKind   : 'in-process-async',
         maintenanceClass: 'graph-dependent',
+        deploymentScope : 'cloud-safe',
         backpressure    : 'after-heavy',
         dependencies    : [],
         getDueTask({state, now, intervals}) {
@@ -115,6 +140,10 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'golden-path',
         executionKind   : 'in-process-async',
         maintenanceClass: 'graph-dependent',
+        // 'cloud-safe': the golden-path lane itself runs under any deployment profile (no
+        // `resolveDeploymentEnabled` lane gate). Only the `goldenPathRepoEnrichmentEnabled` SUB-flag is
+        // local-defaulted, and that toggles enrichment BEHAVIOR inside the lane, not lane eligibility.
+        deploymentScope : 'cloud-safe',
         backpressure    : 'after-heavy',
         dependencies    : ['dream'],
         getDueTask({state, now, intervals}) {
@@ -129,6 +158,15 @@ export const TASK_REGISTRY = Object.freeze([
         taskName        : 'swarm-heartbeat',
         executionKind   : 'in-process-async',
         maintenanceClass: 'lightweight-signal',
+        // 'local-only': the swarm-heartbeat pulse drives local wake-substrate delivery (local adapters
+        // / desktop wake dispatch) that has no tenant-cloud execution path — it must NEVER fire in a
+        // tenant-cloud poll. This is the orchestrator's "local logic must not fire in cloud" gate: with
+        // one Orchestrator polling N tenant repos in cloud, `filterDeploymentEligibility` drops this
+        // descriptor before candidacy. Consistent with its
+        // `resolveDeploymentEnabled('swarmHeartbeatEnabled')` getter (consumed via `enables.swarmHeartbeat`
+        // below), which is also false in cloud — both read the one `deploymentMode` SSOT, so the picker
+        // gate and the daemon getter agree by construction.
+        deploymentScope : 'local-only',
         backpressure    : 'none',
         dependencies    : [],
         getDueTask({state, now, intervals, enables, hooks}) {
