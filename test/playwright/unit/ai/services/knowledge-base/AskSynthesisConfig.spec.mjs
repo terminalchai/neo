@@ -117,6 +117,6 @@ test.describe('ai/knowledge-base — askSynthesis config contract (canonical tem
 
     test('runaway breaker (20/min) + the relocated timeout are declared with env bindings', () => {
         expect(src).toMatch(/maxCallsPerMinute\s*:\s*leaf\(20,\s*'NEO_KB_ASK_MAX_RPM'/);
-        expect(src).toMatch(/timeoutMs\s*:\s*leaf\(300000,\s*'NEO_KB_ASK_SYNTHESIS_TIMEOUT_MS'/);
+        expect(src).toMatch(/timeoutMs\s*:\s*leaf\(60000,\s*'NEO_KB_ASK_SYNTHESIS_TIMEOUT_MS'/);
     });
 });
