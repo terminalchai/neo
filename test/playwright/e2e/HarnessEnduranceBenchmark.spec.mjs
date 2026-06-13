@@ -287,8 +287,9 @@ test.describe('Harness Endurance Benchmark', () => {
             // Per-tick work weight = tokens/append (corpus tokens ≈ 6 chars). Light ≈ the MVP stream;
             // heavy ≈ a large streamed chunk that forces a big open-region re-parse + innerHTML per tick.
             levels   = [
-                {label: 'light', cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 5,  maxTokensPerAppend: 15,  durationMs: 22000}},
-                {label: 'heavy', cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 40, maxTokensPerAppend: 100, durationMs: 22000}}
+                {label: 'light',   cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 5,   maxTokensPerAppend: 15,  durationMs: 22000}},
+                {label: 'heavy',   cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 40,  maxTokensPerAppend: 100, durationMs: 22000}},
+                {label: 'extreme', cfg: {seed: 42, appendCadenceMs: 10, minTokensPerAppend: 100, maxTokensPerAppend: 200, durationMs: 18000}}
             ];
 
         // Neo's TRUE transcript size via the Neural Link (rendered textContent lags the value under load).
