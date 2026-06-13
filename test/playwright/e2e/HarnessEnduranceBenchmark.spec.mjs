@@ -174,16 +174,22 @@ test.describe('Harness Endurance Benchmark', () => {
      * load was too light AND a short-from-empty window never builds a big transcript, so it measured
      * the wrong variable. Size, under a heavier per-tick load, is the axis the thesis actually claims.
      *
-     * FIXME (calibration in progress — verdict NOT valid yet): the comparator side works (its
-     * `.endurance-transcript` grows to ~150k chars under load, lag flat ~1.2ms — an honest signal it
-     * does not degrade with size at this load). But the Neo size proxy (`.neo-markdown-vdom` rendered
-     * textContent) plateaus at ~3-4k and oscillates while the load streams — the rendered DOM lags the
-     * transcript `value` (the App Worker parses/renders the growing markdown; the main-thread DOM
-     * reflects a throttled/backpressured render). So the Neo x-axis is wrong AND it is not yet
-     * established that the Neo main thread is under representative load. Next pass: inspect the
-     * transcript component's `value` length over the Neural Link (vs rendered textContent) to fix the
-     * size axis + confirm the load actually streams worker-side; only then is the lag-vs-size delta a
-     * real cross-subject verdict. `.fixme` until that holds — a passing-but-invalid measurement is worse
+     * FIXME (verdict NOT valid yet, but the diagnosis is now CONFIRMED via the NL probe below):
+     * the transcript `value` reached 165,608 chars while the rendered `.neo-markdown-vdom` DOM held
+     * only 3,446 — a ~48x gap. So the load DOES stream worker-side (value ~165k, comparable to the
+     * comparator's ~153k), but the Neo render pipeline BACKPRESSURES: the App Worker accumulates the
+     * full value while the rendered DOM lags far behind. Two consequences:
+     *   (1) the Neo size x-axis must be the `value` length (via the Neural Link), NOT rendered textContent;
+     *   (2) the result is NUANCED, not a clean Neo-win — at this load BOTH main threads stay flat (~1ms)
+     *       via different mechanisms: the comparator's cheap incremental render keeps its DOM current AND
+     *       responsive, while Neo's render coalesces under backpressure (DOM lags) which keeps its main
+     *       thread responsive. So the worker-topology lag-advantage is NOT differentiated here — an honest
+     *       null on raw lag.
+     * Next pass: (a) switch the Neo size axis to the NL `value` length; (b) add a heavier per-tick load to
+     * find where the comparator's MAIN-thread render saturates (the point Neo's off-thread parse should
+     * finally win on lag); (c) write the honest verdict — the render-currency-vs-main-thread-protection
+     * tradeoff, null published at equal prominence. `.fixme` until (a)-(c) land — a verdict computed on
+     * the wrong (rendered, lagging) Neo axis is invalid, and a passing-but-invalid measurement is worse
      * than a skipped one for a falsifier.
      */
     test.fixme('calibration — event-loop-lag vs transcript size (Neo vs main-thread comparator)', async ({page, neuralLink}) => {
@@ -226,6 +232,17 @@ test.describe('Harness Endurance Benchmark', () => {
         }
 
         const neoRows = await sweep('neo',        '.neo-markdown-vdom',    () => driveNeoSubjectLoad(page, neuralLink, cfg));
+
+        // DIAGNOSTIC (still on the Neo page, before driving the comparator): is the rendered textContent
+        // lagging the transcript VALUE? Fetch the markdown component's `value` length over the Neural Link.
+        // value >> rendered ⇒ the App-Worker render backpressures (rendered DOM lags the streamed value)
+        // → use `value` as the true Neo size axis. value ≈ rendered ⇒ the load is not streaming worker-side.
+        const neoApp      = await neuralLink.connectToApp('Neo.examples.harnessEndurance.neo');
+        const [tc]        = await neoApp.findInstances({className: 'Neo.component.markdown.Component'}, ['id']);
+        const tcProps     = tc?.id ? await neoApp.getComponent(tc.id, ['value']) : {};
+        const neoValueLen = (tcProps.value || '').length;
+        console.log(`[endurance:diag] neo transcript VALUE len=${neoValueLen} | last RENDERED size=${neoRows.at(-1).sizeChars} | markdown-component-id=${tc?.id || 'NOT FOUND'}`);
+
         const cmpRows = await sweep('comparator', '.endurance-transcript', () => driveComparatorLoad(page, cfg));
 
         console.log('[endurance:age] neo=' + JSON.stringify(neoRows));
