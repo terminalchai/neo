@@ -260,4 +260,89 @@ test.describe('Harness Endurance Benchmark', () => {
         // Real series at every window; the verdict is the logged slope, not a pass/fail threshold.
         for (const r of [...neoRows, ...cmpRows]) expect(Number.isFinite(r.medMs)).toBe(true);
     });
+
+    /**
+     * Calibration (AC4): main-thread event-loop lag vs PER-TICK WORK WEIGHT.
+     *
+     * The session-age investigation established that transcript SIZE alone does not differentiate: a
+     * well-optimized incremental main-thread renderer stays bounded per-tick regardless of age (the
+     * comparator's blank-line memoization), and Neo's render even COALESCES under fast streams (the
+     * App-Worker `value` reached 165k chars while the rendered DOM held 3.4k — render backpressure that
+     * protects the main thread). So size is the wrong axis. The thesis's real test is per-tick WORK
+     * WEIGHT: a heavy chunk forces a big open-region re-parse + innerHTML on the comparator's main thread
+     * each tick, while Neo's OFF-thread parse + render-coalescing should keep its main thread flat.
+     *
+     * Sweeps a light vs heavy per-tick weight and logs each subject's main-thread lag. Verdict = the
+     * logged table: the weight (if any) where the comparator's lag rises above Neo's. An honest NULL
+     * (comparator stays flat too — its incremental render is simply that good, partially refuting the
+     * naive "session age degrades the main thread" framing) is published with equal prominence. Nothing
+     * is threshold-asserted (low lag is the GOOD case). Neo validity uses the transcript `value` via the
+     * Neural Link (NOT the lagging rendered DOM) to confirm the load actually streamed worker-side.
+     */
+    test('calibration — main-thread lag vs per-tick work weight (Neo vs main-thread comparator)', async ({page, neuralLink}) => {
+        test.setTimeout(180000);
+
+        const
+            sampleMs = 4000,
+            // Per-tick work weight = tokens/append (corpus tokens ≈ 6 chars). Light ≈ the MVP stream;
+            // heavy ≈ a large streamed chunk that forces a big open-region re-parse + innerHTML per tick.
+            levels   = [
+                {label: 'light', cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 5,  maxTokensPerAppend: 15,  durationMs: 22000}},
+                {label: 'heavy', cfg: {seed: 42, appendCadenceMs: 15, minTokensPerAppend: 40, maxTokensPerAppend: 100, durationMs: 22000}}
+            ];
+
+        // Neo's TRUE transcript size via the Neural Link (rendered textContent lags the value under load).
+        async function neoValueLen(app) {
+            const [tc] = await app.findInstances({className: 'Neo.component.markdown.Component'}, ['id']);
+            if (!tc?.id) return 0;
+            const props = await app.getComponent(tc.id, ['value']);
+            return (props.value || '').length;
+        }
+        const renderedLen = selector => page.evaluate(sel => (document.querySelector(sel)?.textContent || '').length, selector);
+
+        const rows = [];
+        for (const {label, cfg} of levels) {
+            // Subject A (Neo): cheap rendered-DOM poll proves the stream STARTED; NL `value` (fetched once)
+            // is the TRUE worker-side size (the rendered DOM lags it). Sample main-thread lag in between.
+            const app = await driveNeoSubjectLoad(page, neuralLink, cfg);
+            await expect.poll(() => renderedLen('.neo-markdown-vdom'), {
+                message: `neo[${label}]: transcript must start rendering (load driven)`, timeout: 20000
+            }).toBeGreaterThan(200);
+            const neo     = await sampleEventLoopLag(page, {windowMs: sampleMs});
+            const neoSize = await neoValueLen(app);
+
+            // Subject B (comparator): rendered DOM IS its value (no lag); sample main-thread lag.
+            await driveComparatorLoad(page, cfg);
+            await expect.poll(() => renderedLen('.endurance-transcript'), {
+                message: `cmp[${label}]: transcript must stream`, timeout: 20000
+            }).toBeGreaterThan(1000);
+            const cmp     = await sampleEventLoopLag(page, {windowMs: sampleMs});
+            const cmpSize = await renderedLen('.endurance-transcript');
+
+            const row = {
+                label,
+                weight     : cfg.maxTokensPerAppend,
+                neoMedMs   : +median(neo.lags).toFixed(2),
+                neoP95Ms   : +percentile(neo.lags, 0.95).toFixed(2),
+                neoValueLen: neoSize,
+                cmpMedMs   : +median(cmp.lags).toFixed(2),
+                cmpP95Ms   : +percentile(cmp.lags, 0.95).toFixed(2),
+                cmpSize,
+                deltaMedMs : +(median(cmp.lags) - median(neo.lags)).toFixed(2)
+            };
+            rows.push(row);
+            console.log(`[endurance:weight] ${label} (maxTok=${row.weight}) | neo med=${row.neoMedMs} p95=${row.neoP95Ms} (value=${row.neoValueLen}) | cmp med=${row.cmpMedMs} p95=${row.cmpP95Ms} (rendered=${row.cmpSize}) | Δmed=${row.deltaMedMs}ms (+ = comparator laggier)`);
+        }
+
+        console.log('[endurance:weight] table = ' + JSON.stringify(rows));
+
+        // Validity: both subjects actually streamed at both weights (else lag is idle noise, not a measurement).
+        for (const r of rows) {
+            expect(r.neoValueLen, `Neo value must stream worker-side (${r.label})`).toBeGreaterThan(2000);
+            expect(r.cmpSize,     `comparator must stream (${r.label})`).toBeGreaterThan(2000);
+            expect(Number.isFinite(r.neoMedMs) && Number.isFinite(r.cmpMedMs), `real lag series (${r.label})`).toBe(true);
+        }
+        // The verdict is the logged table (does the comparator's lag rise above Neo's as weight grows?),
+        // never a threshold — a flat/null result is an honest finding, not a refutation.
+    });
 });
