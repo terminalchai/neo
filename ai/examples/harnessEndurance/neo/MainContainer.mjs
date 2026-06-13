@@ -82,31 +82,43 @@ class MainContainer extends Viewport {
     loadRun = 0
 
     /**
-     * Runner entry point and the "Start load" handler. Drives the deterministic `LoadProfile`
-     * append stream into the transcript — each tick re-assigns the GROWING full source (the
-     * parser's incremental-append path), exactly the producer shape of a streamed model response.
-     * @param {Object} [config] forwarded to {@link LoadProfile} (seed, durationMs, cadences).
-     * @returns {Promise<void>}
+     * Runner entry point and the "Start load" handler. Kicks off a SELF-SCHEDULING `LoadProfile`
+     * append stream into the transcript and RETURNS IMMEDIATELY (fire-and-forget) — each tick
+     * re-assigns the GROWING full source (the parser's incremental-append path), exactly the producer
+     * shape of a streamed model response. Returning immediately is deliberate: a Neural-Link `callMethod`
+     * driver must be able to kick a long run without the RPC timing out mid-loop — a blocking `await`
+     * loop would never resolve the call, and the client-side timeout's retry would re-enter this method,
+     * bump `loadRun`, and reset the transcript (the stream would never accumulate). A monotonic `loadRun`
+     * token still makes a newer run (or a Reset) cancel any in-flight loop.
+     * @param {Object} [config] forwarded to {@link LoadProfile} (seed, durationMs, cadences, token sizes).
      */
-    async startLoad(config = {}) {
+    startLoad(config = {}) {
         let me          = this,
             transcript  = me.getReference('transcript'),
             profile     = new LoadProfile(config),
             token       = ++me.loadRun,
+            events      = profile.appendEvents(),
             accumulated = '';
 
         transcript.value = null;
 
-        for (const {text} of profile.appendEvents()) {
+        const step = () => {
             if (me.loadRun !== token) {
-                break
+                return
             }
 
-            accumulated     += text;
+            const {value, done} = events.next();
+            if (done) {
+                return
+            }
+
+            accumulated     += value.text;
             transcript.value = accumulated;
 
-            await me.timeout(profile.appendCadenceMs)
-        }
+            me.timeout(profile.appendCadenceMs).then(step)
+        };
+
+        step()
     }
 
     /**

@@ -53,6 +53,41 @@ function sampleEventLoopLag(page, {windowMs = 10000, intervalMs = 16} = {}) {
     }), {ms: windowMs, interval: intervalMs});
 }
 
+/**
+ * Drives Subject A (Neo) with a swept LoadProfile cfg over the Neural Link.
+ * `startLoad` kicks off a self-scheduling append loop and returns immediately, so the `callMethod` RPC
+ * resolves fast — we await it to confirm the run was kicked, then sample main-thread lag while the
+ * stream plays in the App Worker. Passing the cfg over the Neural Link (vs clicking the default-cfg
+ * button) is what makes the load SWEEPABLE and symmetric with the comparator — both build the SAME
+ * `LoadProfile`. (A blocking startLoad would never resolve the RPC → client timeout → retry → transcript
+ * reset — the failure mode the self-scheduling MainContainer.startLoad exists to avoid.)
+ * @param {import('@playwright/test').Page} page
+ * @param {Object} neuralLink the connected fixture
+ * @param {Object} cfg forwarded to LoadProfile (seed, appendCadenceMs, durationMs, token sizes)
+ * @returns {Promise<Object>} the connected NL app wrapper
+ */
+async function driveNeoSubjectLoad(page, neuralLink, cfg) {
+    await page.goto('/ai/examples/harnessEndurance/neo/index.html');
+    const app  = await neuralLink.connectToApp('Neo.examples.harnessEndurance.neo');
+    const [mc] = await app.findInstances({className: 'Neo.examples.harnessEndurance.neo.MainContainer'}, ['id']);
+    if (!mc?.id) {
+        throw new Error('[endurance] Neo MainContainer instance not found over the Neural Link — cannot drive the load');
+    }
+    await app.callMethod(mc.id, 'startLoad', [cfg]); // resolves immediately (startLoad is fire-and-forget)
+    return app;
+}
+
+/**
+ * Drives Subject B (the main-thread comparator) with the SAME swept LoadProfile cfg.
+ * @param {import('@playwright/test').Page} page
+ * @param {Object} cfg forwarded to LoadProfile (must match the Neo subject's cfg for apples-to-apples)
+ */
+async function driveComparatorLoad(page, cfg) {
+    await page.goto('/ai/examples/harnessEndurance/comparator/index.html');
+    await page.waitForFunction(() => globalThis.__enduranceComparator?.start);
+    await page.evaluate(c => { globalThis.__enduranceComparator.start(c) }, cfg);
+}
+
 test.describe('Harness Endurance Benchmark', () => {
     test.setTimeout(120000);
 
@@ -119,5 +154,93 @@ test.describe('Harness Endurance Benchmark', () => {
         // Both produced real series; the verdict (delta significance) awaits a calibrated heavier load.
         expect(neo.lags.length).toBeGreaterThan(50);
         expect(comparator.lags.length).toBeGreaterThan(50);
+    });
+
+    /**
+     * Calibration (AC4): event-loop-lag vs transcript SIZE — the session-age axis.
+     *
+     * The thesis under test is session-AGE: as the streamed transcript grows large, does the main
+     * thread stay responsive? Neo parses/diffs OFF-thread (the App Worker), so its main thread only
+     * applies bounded deltas; the comparator parses the open region + renders ON the main thread. We
+     * drive BOTH subjects under the SAME heavier `LoadProfile` (bigger chunks + fast cadence → a large
+     * transcript in seconds), then sample event-loop lag in windows at INCREASING transcript size and
+     * record lag-vs-size + heap per subject.
+     *
+     * Verdict = the lag-vs-size SLOPE: thesis-supported if Neo stays flat while the comparator's main
+     * thread rises with size; an HONEST NULL (both flat — the comparator's blank-line memoization holds
+     * at this load) is published with equal prominence, NOT spun as a refutation. Nothing is asserted
+     * to a lag threshold (a low lag is the GOOD case). Why this axis and not append-cadence: a prior
+     * cadence-sweep from an empty transcript sat at the sampler's ~2ms noise floor — the MVP 1-4 token
+     * load was too light AND a short-from-empty window never builds a big transcript, so it measured
+     * the wrong variable. Size, under a heavier per-tick load, is the axis the thesis actually claims.
+     *
+     * FIXME (calibration in progress — verdict NOT valid yet): the comparator side works (its
+     * `.endurance-transcript` grows to ~150k chars under load, lag flat ~1.2ms — an honest signal it
+     * does not degrade with size at this load). But the Neo size proxy (`.neo-markdown-vdom` rendered
+     * textContent) plateaus at ~3-4k and oscillates while the load streams — the rendered DOM lags the
+     * transcript `value` (the App Worker parses/renders the growing markdown; the main-thread DOM
+     * reflects a throttled/backpressured render). So the Neo x-axis is wrong AND it is not yet
+     * established that the Neo main thread is under representative load. Next pass: inspect the
+     * transcript component's `value` length over the Neural Link (vs rendered textContent) to fix the
+     * size axis + confirm the load actually streams worker-side; only then is the lag-vs-size delta a
+     * real cross-subject verdict. `.fixme` until that holds — a passing-but-invalid measurement is worse
+     * than a skipped one for a falsifier.
+     */
+    test.fixme('calibration — event-loop-lag vs transcript size (Neo vs main-thread comparator)', async ({page, neuralLink}) => {
+        test.setTimeout(180000);
+
+        const
+            // Heavier-than-MVP load: ~50 appends/s × ~15 tokens → a large transcript in seconds AND
+            // non-trivial per-tick parse/render work (the MVP 1-4 token load could not differentiate).
+            cfg      = {seed: 42, appendCadenceMs: 20, minTokensPerAppend: 10, maxTokensPerAppend: 20, durationMs: 55000},
+            sampleMs = 3000,
+            preGaps  = [0, 10000, 16000];   // wait before each sample → small / medium / large transcript
+
+        // Rendered transcript size (chars) = the session-age x-axis; works for both subjects via their selector.
+        const sizeOf = selector => page.evaluate(sel => (document.querySelector(sel)?.textContent || '').length, selector);
+
+        async function sweep(label, selector, drive) {
+            await drive();
+            // VALIDITY GATE: never trust lag numbers unless the load actually streamed into the DOM.
+            // (The prior run recorded numbers for a subject whose load never started — invalid.)
+            await expect.poll(() => sizeOf(selector), {
+                message: `${label}: transcript must accumulate before sampling (proves the load was actually driven)`,
+                timeout: 20000
+            }).toBeGreaterThan(1000);
+
+            const rows = [];
+            for (const gapMs of preGaps) {
+                if (gapMs > 0) await page.waitForTimeout(gapMs);
+                const sizeChars            = await sizeOf(selector);
+                const {lags, heapEndBytes} = await sampleEventLoopLag(page, {windowMs: sampleMs});
+                const row = {
+                    sizeChars,
+                    medMs : +median(lags).toFixed(2),
+                    p95Ms : +percentile(lags, 0.95).toFixed(2),
+                    heapMB: heapEndBytes != null ? +(heapEndBytes / 1048576).toFixed(1) : null
+                };
+                rows.push(row);
+                console.log(`[endurance:age] ${label} size=${row.sizeChars} med=${row.medMs}ms p95=${row.p95Ms}ms heap=${row.heapMB}MB`);
+            }
+            return rows;
+        }
+
+        const neoRows = await sweep('neo',        '.neo-markdown-vdom',    () => driveNeoSubjectLoad(page, neuralLink, cfg));
+        const cmpRows = await sweep('comparator', '.endurance-transcript', () => driveComparatorLoad(page, cfg));
+
+        console.log('[endurance:age] neo=' + JSON.stringify(neoRows));
+        console.log('[endurance:age] comparator=' + JSON.stringify(cmpRows));
+
+        // The verdict signal: how much each subject's median lag rose from the smallest to the largest
+        // transcript. Logged, never threshold-asserted — the honest result is whatever this shows.
+        const neoSlope = +(neoRows.at(-1).medMs - neoRows[0].medMs).toFixed(2);
+        const cmpSlope = +(cmpRows.at(-1).medMs - cmpRows[0].medMs).toFixed(2);
+        console.log(`[endurance:age] median-lag rise (small→large transcript): neo=${neoSlope}ms | comparator=${cmpSlope}ms | divergence=${(cmpSlope - neoSlope).toFixed(2)}ms (positive = comparator degrades more with size)`);
+
+        // Validity: the load grew the transcript on BOTH subjects (else lag is idle noise, not a measurement).
+        expect(neoRows.at(-1).sizeChars, 'Neo transcript must grow with the streamed load').toBeGreaterThan(neoRows[0].sizeChars);
+        expect(cmpRows.at(-1).sizeChars, 'comparator transcript must grow with the streamed load').toBeGreaterThan(cmpRows[0].sizeChars);
+        // Real series at every window; the verdict is the logged slope, not a pass/fail threshold.
+        for (const r of [...neoRows, ...cmpRows]) expect(Number.isFinite(r.medMs)).toBe(true);
     });
 });
