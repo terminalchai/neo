@@ -3,6 +3,7 @@ import {fileURLToPath}         from 'url';
 import Base                    from '../../../src/core/Base.mjs';
 import FleetLifecycleService   from './FleetLifecycleService.mjs';
 import {inspectFleetRepos}     from './inspectFleetRepos.mjs';
+import {removeAgentRepo}       from './removeAgentRepo.mjs';
 import {startAgentProvisioned} from './startAgentProvisioned.mjs';
 
 const
@@ -76,6 +77,23 @@ class FleetManager extends Base {
      * @member {Function|null} repoStatusFn=null
      */
     repoStatusFn = null
+    /**
+     * Destructive checkout-removal seam. Defaults (via {@link getRemoveRepoFn}) to `removeAgentRepo`;
+     * inject a recording stub for tests. Plain field, mirroring the other composer seams. Only the
+     * destructive `removeAgent({removeRepo:true})` path uses it.
+     * @member {Function|null} removeRepoFn=null
+     */
+    removeRepoFn = null
+    /**
+     * Memory-Core reconciliation seam — the archive-by-`agentIdentity` op:
+     * `({agentIdentity, reason, dryRun}) => Promise<{agentIdentity, matchedCount, archivedCount, dryRun}>`.
+     * Tombstones (archives — recall-excluded + operator-reversible) the auto-memory authored by a removed
+     * agent's write-identity. **No default** (`null`): the destructive `removeAgent({removeRepo:true})` path
+     * requires it to be wired and fails fast otherwise — never delete a checkout whose orphaned memory
+     * cannot be reconciled. A plain injectable field.
+     * @member {Function|null} archiveMemoriesFn=null
+     */
+    archiveMemoriesFn = null
 
     /**
      * @summary Resolve (field > env > default) the absolute fleet-managed checkout root.
@@ -110,6 +128,27 @@ class FleetManager extends Base {
      */
     getRepoStatusFn() {
         return this.repoStatusFn || inspectFleetRepos;
+    }
+
+    /**
+     * @returns {Function} the destructive checkout-removal op (injected stub or `removeAgentRepo`).
+     * @protected
+     */
+    getRemoveRepoFn() {
+        return this.removeRepoFn || removeAgentRepo;
+    }
+
+    /**
+     * @returns {Function} the injected Memory-Core archive-by-`agentIdentity` reconciliation op.
+     * @throws {Error} when unset — the destructive `removeAgent({removeRepo:true})` path requires it, so it
+     * fails fast BEFORE any checkout removal rather than orphaning the agent's auto-memory.
+     * @protected
+     */
+    getArchiveMemoriesFn() {
+        if (!this.archiveMemoriesFn) {
+            throw new Error('FleetManager.removeAgent({removeRepo:true}): archiveMemoriesFn is not wired — refusing to delete a checkout whose orphaned auto-memory cannot be reconciled. Inject the Memory-Core archive-by-agentIdentity op first.');
+        }
+        return this.archiveMemoriesFn;
     }
 
     /**
@@ -168,20 +207,47 @@ class FleetManager extends Base {
     }
 
     /**
-     * @summary Turnkey remove: take an agent out of the fleet — stop its process first (so removal never
-     * leaves an orphaned, unmanageable live harness), then deregister its definition + stored PAT via the
-     * registry. **Deliberately non-destructive to disk:** the agent's on-disk checkout and its
-     * checkout-path-keyed auto-memory are left intact, because deleting the checkout would orphan that
-     * auto-memory — the reconciliation (delete / archive / tombstone) is a Memory-Core policy that must
-     * land WITH the deletion, not after it. So the destructive checkout cleanup stays coupled with that
-     * reconciliation rather than orphaning here. Stopping a non-running agent is a safe no-op.
-     * @param {String} agentId Registry agent id.
+     * @summary Turnkey remove: take an agent out of the fleet. Always stops the process first (so removal
+     * never leaves an orphaned, unmanageable live harness) and deregisters its definition + stored PAT.
+     *
+     * Default (`removeRepo:false`) is **non-destructive to disk**: the on-disk checkout + its auto-memory
+     * are left intact (the agent can be re-added). `{removeRepo:true}` performs the **coupled destructive
+     * removal** in this safe order — resolve the agent's coordinates while the registry entry still exists;
+     * fail fast if the reconciliation op is not wired; **reconcile the auto-memory first** (`archiveMemoriesFn`
+     * — a reversible tombstone, recall-excluded — keyed on the agent's *write-identity* `@<githubUsername>`,
+     * what the gh-credential fallback stamps onto its memories, NOT the registry id); **then delete** the
+     * managed checkout (`removeAgentRepo`); then deregister. Reconcile-before-delete so a repo-removal failure
+     * never orphans memory and a reconcile failure leaves nothing destroyed. Best-effort residual (a tokenless
+     * agent / an unresolved fallback) is the documented gap pending the deterministic spawn-time identity-env.
+     * Stopping a non-running agent is a safe no-op.
+     * @param {String}  agentId                    Registry agent id.
+     * @param {Object}  [options]
+     * @param {Boolean} [options.removeRepo=false] Also reconcile the auto-memory + delete the managed checkout.
      * @returns {Promise<Object>} `{success, id}` from the registry's `removeAgent` (`success` ⇒ the agent
      * existed and was deregistered).
      */
-    async removeAgent(agentId) {
+    async removeAgent(agentId, {removeRepo = false} = {}) {
         await this.stopAgent(agentId);
-        return this.getLifecycleService().getRegistry().removeAgent(agentId);
+
+        const registry = this.getLifecycleService().getRegistry();
+
+        if (removeRepo) {
+            const agent = registry.getAgent(agentId);
+
+            if (agent) {
+                // Coordinates captured BEFORE deregistering (the registry entry is about to be deleted);
+                // fail fast if reconciliation can't follow — never destroy a checkout that would orphan memory.
+                const repoSlug        = agent.metadata?.repo?.repoSlug,
+                      agentIdentity   = agent.githubUsername ? `@${agent.githubUsername}` : null,
+                      archiveMemories = this.getArchiveMemoriesFn();
+
+                // Reconcile memory FIRST (reversible), THEN delete the checkout.
+                if (agentIdentity) await archiveMemories({agentIdentity, reason: `fm-agent-removed:${agentId}`});
+                if (repoSlug)      this.getRemoveRepoFn()({managedRoot: this.getManagedRoot(), agentId, repoSlug});
+            }
+        }
+
+        return registry.removeAgent(agentId);
     }
 }
 

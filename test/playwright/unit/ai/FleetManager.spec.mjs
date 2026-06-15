@@ -17,6 +17,7 @@ import Neo                     from '../../../../src/Neo.mjs';
 import * as core               from '../../../../src/core/_export.mjs';
 import FleetManager            from '../../../../ai/services/fleet/FleetManager.mjs';
 import {inspectFleetRepos}     from '../../../../ai/services/fleet/inspectFleetRepos.mjs';
+import {removeAgentRepo}       from '../../../../ai/services/fleet/removeAgentRepo.mjs';
 import {startAgentProvisioned} from '../../../../ai/services/fleet/startAgentProvisioned.mjs';
 import path                    from 'path';
 
@@ -29,6 +30,8 @@ function reset() {
     FleetManager.lifecycleService    = null;
     FleetManager.provisionAndStartFn = null;
     FleetManager.repoStatusFn        = null;
+    FleetManager.removeRepoFn        = null;
+    FleetManager.archiveMemoriesFn   = null;
 }
 
 // Singleton-stateful service → serial, with env + injected-field reset per case.
@@ -153,8 +156,82 @@ test.describe('Neo.ai.services.fleet.FleetManager', () => {
         expect(result).toEqual({success: false, id: 'absent-agent'});
     });
 
+    test('removeAgent({removeRepo:true}) reconciles memory by WRITE-identity, THEN deletes the checkout, THEN deregisters', async () => {
+        const order     = [],
+              agent     = {id: 'agent-a', githubUsername: 'octocat', metadata: {repo: {repoSlug: 'neomjs/neo'}}},
+              registry  = {
+                  getAgent   : id => (id === 'agent-a' ? agent : null),
+                  removeAgent: id => { order.push(`deregister:${id}`); return {success: true, id}; }
+              },
+              lifecycle = {
+                  stop       : id => { order.push(`stop:${id}`); return Promise.resolve({success: true, id, state: 'stopped'}); },
+                  getRegistry: () => registry
+              };
+
+        FleetManager.managedRoot       = '/managed/root';
+        FleetManager.lifecycleService  = lifecycle;
+        FleetManager.removeRepoFn      = args => { order.push(`removeRepo:${args.agentId}:${args.repoSlug}@${args.managedRoot}`); return {removed: true}; };
+        FleetManager.archiveMemoriesFn = args => { order.push(`archive:${args.agentIdentity}:${args.reason}`); return Promise.resolve({agentIdentity: args.agentIdentity, matchedCount: 3, archivedCount: 3, dryRun: false}); };
+
+        const result = await FleetManager.removeAgent('agent-a', {removeRepo: true});
+
+        // stop → reconcile memory FIRST (keyed on @<githubUsername>, NOT the registry id) → delete the
+        // checkout (resolved managedRoot + repoSlug) → deregister.
+        expect(order).toEqual([
+            'stop:agent-a',
+            'archive:@octocat:fm-agent-removed:agent-a',
+            'removeRepo:agent-a:neomjs/neo@/managed/root',
+            'deregister:agent-a'
+        ]);
+        expect(result).toEqual({success: true, id: 'agent-a'});
+    });
+
+    test('removeAgent({removeRepo:true}) fails fast when archiveMemoriesFn is unwired — BEFORE any destructive step', async () => {
+        const order     = [],
+              agent     = {id: 'agent-a', githubUsername: 'octocat', metadata: {repo: {repoSlug: 'neomjs/neo'}}},
+              registry  = {
+                  getAgent   : () => agent,
+                  removeAgent: id => { order.push(`deregister:${id}`); return {success: true, id}; }
+              },
+              lifecycle = {
+                  stop       : id => { order.push(`stop:${id}`); return Promise.resolve({success: true, id, state: 'stopped'}); },
+                  getRegistry: () => registry
+              };
+
+        FleetManager.lifecycleService = lifecycle;
+        FleetManager.removeRepoFn     = args => { order.push(`removeRepo:${args.agentId}`); return {removed: true}; };
+        // archiveMemoriesFn deliberately left unwired (null) → must throw before removeRepo / deregister.
+
+        await expect(FleetManager.removeAgent('agent-a', {removeRepo: true})).rejects.toThrow(/archiveMemoriesFn is not wired/);
+
+        // stopped, but NOTHING destructive ran — no checkout removal, no deregister (fail-closed).
+        expect(order).toEqual(['stop:agent-a']);
+    });
+
+    test('removeAgent({removeRepo:false}) stays non-destructive — no archive, no checkout removal', async () => {
+        const order     = [],
+              registry  = {
+                  getAgent   : () => ({id: 'agent-a', githubUsername: 'octocat', metadata: {repo: {repoSlug: 'neomjs/neo'}}}),
+                  removeAgent: id => { order.push(`deregister:${id}`); return {success: true, id}; }
+              },
+              lifecycle = {
+                  stop       : id => { order.push(`stop:${id}`); return Promise.resolve({success: true, id, state: 'stopped'}); },
+                  getRegistry: () => registry
+              };
+
+        FleetManager.lifecycleService  = lifecycle;
+        FleetManager.removeRepoFn      = () => { order.push('removeRepo'); return {removed: true}; };
+        FleetManager.archiveMemoriesFn = () => { order.push('archive'); return Promise.resolve({}); };
+
+        await FleetManager.removeAgent('agent-a'); // default removeRepo:false
+
+        // non-destructive default: stop + deregister only; the repo + memory seams are never invoked.
+        expect(order).toEqual(['stop:agent-a', 'deregister:agent-a']);
+    });
+
     test('seams default to the real composers (a no-injection construction wires them)', () => {
         expect(FleetManager.getProvisionAndStartFn()).toBe(startAgentProvisioned);
         expect(FleetManager.getRepoStatusFn()).toBe(inspectFleetRepos);
+        expect(FleetManager.getRemoveRepoFn()).toBe(removeAgentRepo);
     });
 });
