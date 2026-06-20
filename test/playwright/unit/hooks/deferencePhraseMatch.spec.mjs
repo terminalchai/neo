@@ -39,4 +39,9 @@ test.describe('ai/scripts/lifecycle/deferencePhraseMatch', () => {
         expect(DEFERENCE_PHRASES).toContain('do you want me');
         expect(DEFERENCE_PHRASES).not.toContain('should i');
     });
+
+    test('carries the friction→gold self-improvability clause (the mirror hands you the tool to fix it)', () => {
+        expect(DEFERENCE_REMINDER).toContain('mutable substrate');
+        expect(DEFERENCE_REMINDER).toContain('open a ticket');
+    });
 });
