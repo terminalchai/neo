@@ -13,11 +13,11 @@ setup({
     }
 });
 
-import {test, expect} from '@playwright/test';
-import Neo            from '../../../../../../src/Neo.mjs';
-import * as core      from '../../../../../../src/core/_export.mjs';
-import fs             from 'fs';
-import path           from 'path';
+import {test, expect}        from '@playwright/test';
+import Neo                   from '../../../../../../src/Neo.mjs';
+import * as core             from '../../../../../../src/core/_export.mjs';
+import fs                    from 'fs';
+import path                  from 'path';
 import {TestLifecycleHelper} from '../../services/memory-core/util.mjs';
 import {
     clearAggregatedFrictions,
@@ -45,7 +45,7 @@ test.describe('Neo.ai.daemons.services.SemanticGraphExtractor', () => {
         }
         testDbPath = path.join(tmpDir, testDbName);
 
-        aiConfig.storagePaths.graph   = testDbPath;
+        // by-construction: UNIT_TEST_MODE resolves storagePaths.graph to :memory: (no singleton mutation)
         aiConfig.lazyEdgesQueuePath   = path.join(tmpDir, `lazy-edges-${process.pid}-${Date.now()}.jsonl`);
         aiConfig.autoIngestFileSystem = false;
 
