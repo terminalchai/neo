@@ -13,12 +13,12 @@ setup({
     }
 });
 
-import {test, expect}        from '@playwright/test';
-import crypto                from 'crypto';
-import fs                    from 'fs-extra';
-import path                  from 'path';
-import Neo                   from '../../../../../../src/Neo.mjs';
-import * as core             from '../../../../../../src/core/_export.mjs';
+import {test, expect} from '@playwright/test';
+import crypto         from 'crypto';
+import fs             from 'fs-extra';
+import path           from 'path';
+import Neo            from '../../../../../../src/Neo.mjs';
+import * as core      from '../../../../../../src/core/_export.mjs';
 
 // Stub Neo.get to keep data-record boot behavior from masking wake-subscription coverage.
 // The setup regression is outside this spec's delivery contract.
@@ -39,7 +39,7 @@ test.describe('Neo.ai.services.memory-core.WakeSubscriptionService', () => {
         dbPath = path.join(tmpDir, `neo-wake-subscription-test-${Date.now()}-${Math.random().toString(36).substring(7)}.db`);
 
         const aiConfig = (await import('../../../../../../ai/mcp/server/memory-core/config.mjs')).default;
-        aiConfig.storagePaths.graph = dbPath;
+        // by-construction: UNIT_TEST_MODE resolves storagePaths.graph to :memory: (no singleton mutation)
 
         if (!aiConfig.collections) aiConfig.collections = {};
         aiConfig.collections.memory = `test-memory-${process.pid}-${Date.now()}`;
