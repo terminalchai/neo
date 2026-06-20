@@ -27,7 +27,7 @@ test.describe.configure({mode: 'serial'});
 
 test.describe('Memory_DatabaseService — graph backup import (#10949)', () => {
     let GraphService, Memory_DatabaseService, SystemLifecycleService;
-    let graphPath, tmpDir;
+    let graphPath, tmpDir, restoreAiConfig;
 
     test.beforeAll(async () => {
         const aiConfig = (await import('../../../../../../ai/mcp/server/memory-core/config.mjs')).default;
@@ -36,6 +36,11 @@ test.describe('Memory_DatabaseService — graph backup import (#10949)', () => {
         graphPath = path.join(tmpDir, 'memory-core-graph.sqlite');
 
         fs.mkdirSync(tmpDir, {recursive: true});
+
+        // graphBackup genuinely needs a real SQLite file (it backs up/imports the graph), so :memory:
+        // by-construction doesn't apply — snapshot the mutated config leaves and restore in afterAll.
+        const {snapshotAiConfig} = await import('./util.mjs');
+        restoreAiConfig = snapshotAiConfig(aiConfig, ['storagePaths.graph', 'collections.memory', 'collections.session']);
 
         if (!aiConfig.storagePaths) aiConfig.storagePaths = {};
         if (!aiConfig.collections) aiConfig.collections = {};
@@ -76,6 +81,8 @@ test.describe('Memory_DatabaseService — graph backup import (#10949)', () => {
         if (tmpDir && fs.existsSync(tmpDir)) {
             fs.rmSync(tmpDir, {recursive: true, force: true});
         }
+
+        restoreAiConfig?.();
     });
 
     test('restores exported edges with their required type column intact', async () => {
