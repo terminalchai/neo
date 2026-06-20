@@ -13,14 +13,14 @@ setup({
     }
 });
 
-import {test, expect} from '@playwright/test';
-import Neo            from '../../../../../../../src/Neo.mjs';
-import * as core      from '../../../../../../../src/core/_export.mjs';
-import InstanceManager from '../../../../../../../src/manager/Instance.mjs';
-import fs             from 'fs';
-import path           from 'path';
-import os             from 'os';
-import {TestLifecycleHelper} from '../../../services/memory-core/util.mjs';
+import {test, expect}                          from '@playwright/test';
+import Neo                                     from '../../../../../../../src/Neo.mjs';
+import * as core                               from '../../../../../../../src/core/_export.mjs';
+import InstanceManager                         from '../../../../../../../src/manager/Instance.mjs';
+import fs                                      from 'fs';
+import path                                    from 'path';
+import os                                      from 'os';
+import {snapshotAiConfig, TestLifecycleHelper} from '../../../services/memory-core/util.mjs';
 
 test.describe('Neo.ai.services.memory-core.DreamService', () => {
     let GraphService;
@@ -35,6 +35,7 @@ test.describe('Neo.ai.services.memory-core.DreamService', () => {
     let logger;
     const testDbName = `memory-core-dream-test-${process.pid}-${Date.now()}.sqlite`;
     let testDbPath; // Reassigned in beforeAll
+    let restoreAiConfig;
 
     let originalGenerate;
     let originalAppendFile;
@@ -52,6 +53,12 @@ test.describe('Neo.ai.services.memory-core.DreamService', () => {
             fs.mkdirSync(tmpDir, { recursive: true });
         }
         testDbPath = path.join(tmpDir, testDbName);
+
+        // Isolation: DreamService is file-DB (services bind storagePaths.graph at ready()), so :memory:
+        // by-construction doesn't apply — snapshot the safety-critical graph leaf + handoffFilePath and
+        // restore in afterAll. (autoIngestFileSystem / remSleepBatchLimit are *added* by this spec, not
+        // resolved defaults; snapshotAiConfig can't undo added leaves — a separate isolation design edge.)
+        restoreAiConfig = snapshotAiConfig(aiConfig, ['storagePaths.graph', 'handoffFilePath']);
 
         aiConfig.storagePaths.graph = testDbPath;
         aiConfig.autoIngestFileSystem = false; // Prevent differential sync during DreamService tests
@@ -157,6 +164,8 @@ test.describe('Neo.ai.services.memory-core.DreamService', () => {
         // → take the `ready()` branch → never honor their own `aiConfig.storagePaths.graph`
         // → real `getContextFrontier()` returns null. Empirically traced via bisection.
         await TestLifecycleHelper.cleanupGraphService(GraphService, SystemLifecycleService, testDbPath, fs, 'destroy');
+
+        restoreAiConfig?.();
 
         if (KBRecorderService?.db) {
             KBRecorderService.db.exec('DELETE FROM kb_query_log; DELETE FROM kb_query_faqs;');
