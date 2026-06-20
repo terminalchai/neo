@@ -42,7 +42,7 @@ test.describe('SessionService validateSessionForResume (#10725)', () => {
         const aiConfig = (await import('../../../../../../ai/mcp/server/memory-core/config.mjs')).default;
         const path = await import("path");
         const tmpDir = path.resolve(process.cwd(), "tmp");
-        aiConfig.storagePaths.graph = path.join(tmpDir, "test-graph-" + Date.now() + "-" + Math.random().toString(36).substring(7) + ".db");
+        // by-construction: UNIT_TEST_MODE resolves storagePaths.graph to :memory: (no singleton mutation)
 
         if (!fs.existsSync(tmpDir)) {
             fs.mkdirSync(tmpDir, {recursive: true});
