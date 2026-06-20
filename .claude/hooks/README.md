@@ -86,19 +86,20 @@ Add this to your Claude Code settings (see the gitignore note below for *which* 
 }
 ```
 
-#### ⚠️ Opt-in today — `.claude/settings.json` is gitignored
+#### ⚠️ Activation is per-clone / operator-authority (the established Neo hook pattern)
 
-The #10063 ticket's plan was to commit this hook into a **project-tracked** `.claude/settings.json` so
-every contributor gets it without opt-in. **That file is gitignored** (`.gitignore:116` — *"Per-user
-Claude Code permissions allowlist (not shared)"*), ignored by PR #10060 itself. So today the hook is
-**per-user opt-in**: paste the snippet into your own `.claude/settings.json` (Claude Code reads it) or
-`.claude/settings.local.json`.
+The `.claude/hooks/persist-memory.mjs` script is **tracked**, but the Stop-hook **wiring is not
+auto-applied**. This matches the precedent set by `laneStateStopHook.mjs` (the first Neo Claude Code
+hook): `.claude/settings.json` + `.claude/settings.local.json` are gitignored (`.gitignore:116` —
+per-clone), and the tracked `.claude/settings.template.json` deliberately carries **no `hooks` key** —
+hook activation is a per-clone operator decision, never a silently-shared default.
 
-Making it the **default for all contributors** (the ticket's original intent) requires un-ignoring
-`.claude/settings.json` so a shared copy can be tracked — with per-user permission grants living in
-`.claude/settings.local.json` (the standard Claude Code split, where they already are). That reverses a
-deliberate infra decision and touches every contributor's harness config, so it is **flagged to @tobiu
-on #10063** rather than changed unilaterally.
+So today the hook is **per-clone opt-in**: paste the snippet above into your own `.claude/settings.json`
+(Claude Code reads it) or `.claude/settings.local.json`.
+
+Making it a **swarm-wide default** (wiring it into the tracked `settings.template.json` for all clones)
+touches every contributor's harness config, so it is **operator-authority** — flagged to @tobiu rather
+than changed unilaterally, exactly as `laneStateStopHook.mjs` left its own activation.
 
 ### Testing
 
