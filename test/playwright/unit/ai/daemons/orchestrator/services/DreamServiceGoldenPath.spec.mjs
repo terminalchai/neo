@@ -15,20 +15,20 @@ setup({
     }
 });
 
-import {test, expect}  from '@playwright/test';
-import Neo             from '../../../../../../../src/Neo.mjs';
-import * as core       from '../../../../../../../src/core/_export.mjs';
-import InstanceManager from '../../../../../../../src/manager/Instance.mjs';
-import path            from 'path';
-import {fileURLToPath} from 'url';
-import crypto          from 'crypto';
-import {TestLifecycleHelper} from '../../../services/memory-core/util.mjs';
+import {test, expect}                          from '@playwright/test';
+import Neo                                     from '../../../../../../../src/Neo.mjs';
+import * as core                               from '../../../../../../../src/core/_export.mjs';
+import InstanceManager                         from '../../../../../../../src/manager/Instance.mjs';
+import path                                    from 'path';
+import {fileURLToPath}                         from 'url';
+import crypto                                  from 'crypto';
+import {snapshotAiConfig, TestLifecycleHelper} from '../../../services/memory-core/util.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
 
 test.describe('DreamService Golden Path', () => {
-    let TextEmbeddingService, aiConfig, DreamService, GraphService, SystemLifecycleService;
+    let TextEmbeddingService, aiConfig, DreamService, GraphService, SystemLifecycleService, restoreAiConfig;
 
     test.beforeAll(async () => {
         aiConfig = (await import('../../../../../../../ai/mcp/server/memory-core/config.mjs')).default;
@@ -41,6 +41,10 @@ test.describe('DreamService Golden Path', () => {
         }
         const testDbName = `memory-core-dream-test-${process.pid}-${Date.now()}.sqlite`;
         const testDbPath = path.join(tmpDir, testDbName);
+
+        // Isolation: snapshot the resolvable aiConfig leaves this spec mutates, restore in afterAll
+        // (file-DB: services bind storagePaths.graph at ready(), so :memory: by-construction doesn't apply).
+        restoreAiConfig = snapshotAiConfig(aiConfig, ['storagePaths.graph', 'engine', 'handoffFilePath']);
 
         aiConfig.storagePaths.graph = testDbPath;
         aiConfig.engine               = 'hybrid';
@@ -72,6 +76,8 @@ test.describe('DreamService Golden Path', () => {
         if (fs.existsSync(mockHandoff)) {
             try {fs.unlinkSync(mockHandoff);} catch (e) {}
         }
+
+        restoreAiConfig?.();
     });
 
     test('synthesizeGoldenPath executes without crashing', async () => {
