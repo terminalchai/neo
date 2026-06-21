@@ -58,6 +58,19 @@ class Config extends ConfigProvider {
              */
             debug: leaf(false),
             /**
+             * Ordered `[from, to]` deny-pairs for sensitive-term redaction at the sync-write boundary
+             * (the sync-writer guard). Empty by default (name-clean); the gitignored `config.mjs` overlay
+             * supplies the actual pairs so no sensitive term lives in the tracked template.
+             * @type {Array}
+             */
+            redactionDenyPairs: leaf([]),
+            /**
+             * Terms to PRESERVE during redaction (legit contributor handles / attribution lines) even
+             * when they contain a deny term — the operator's handle exception.
+             * @type {Array}
+             */
+            redactionAllowTerms: leaf([]),
+            /**
              * Minimum stderr log level for the GitHub workflow logger.
              * @type {string}
              */
