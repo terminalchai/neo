@@ -437,10 +437,13 @@ test.describe('Neo.ai.mcp.server.memory-core.Server', () => {
         try {
             const exemptTools = serverInstance.getHealthExemptTools();
 
-            // who_is_online → WakeSubscriptionService.whoIsOnline is a SQLite AgentIdentity-roster
-            // recency read (no embedder), so it must serve while the embed-canary is down — gating it
-            // only denied a read the outage never touched.
-            expect(exemptTools).toContain('who_is_online');
+            // The full graceful-degradation set: every non-embedding read stays exempt, so a regression
+            // dropping one fails loud here (the policy invariant, completely pinned). who_is_online is the
+            // graph-backed AgentIdentity-roster recency read (WakeSubscriptionService.whoIsOnline) that
+            // survives an embed-drain.
+            for (const tool of ['query_recent_turns', 'record_turn_presence', 'get_session_memories', 'who_is_online']) {
+                expect(exemptTools).toContain(tool);
+            }
             // The must-embed reads stay NON-exempt (exempting them trades a clean reject for a timeout).
             expect(exemptTools).not.toContain('query_raw_memories');
             expect(exemptTools).not.toContain('query_summaries');
