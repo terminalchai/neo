@@ -1,5 +1,5 @@
-import {appendFile, mkdir, readFile} from 'fs/promises';
-import path                          from 'path';
+import {appendFile, mkdir, readFile, rename, stat, writeFile} from 'fs/promises';
+import path                                                   from 'path';
 
 /**
  * @module ai/services/memory-core/helpers/healEventLedgerStore
@@ -20,6 +20,21 @@ const HEAL_LEDGER_FILENAME = 'heal-events.jsonl';
  * @type {{FREEZE: String, UNFREEZE: String}}
  */
 export const HEAL_LEDGER_FROZEN_TRANSITIONS = Object.freeze({FREEZE: 'freeze', UNFREEZE: 'unfreeze'});
+
+/**
+ * Cap on retained point-in-time events after a prune. Generous observability headroom while keeping the
+ * folded status surface O(bounded), not O(weeks-of-growth). State-bearing freezes (currently-frozen) are
+ * retained ON TOP of this cap, so the count can briefly exceed it by the (small) frozen-set size.
+ * @type {Number}
+ */
+export const MAX_HEAL_LEDGER_EVENTS = 2000;
+/**
+ * Byte high-water that triggers an amortized prune on append. Set well above {@link MAX_HEAL_LEDGER_EVENTS}'
+ * footprint so a prune reduces the file far below the trigger (the next prune is then many appends away —
+ * amortized-O(1) appends). Stat-gated (O(1)), not line-counted (O(n)).
+ * @type {Number}
+ */
+const HEAL_LEDGER_PRUNE_TRIGGER_BYTES = 2 * 1024 * 1024;
 
 /**
  * @summary The JSONL ledger path within a state directory.
@@ -57,6 +72,17 @@ export async function appendHealEvent(entry, {dir, now} = {}) {
     const filePath = getHealLedgerFilePath(dir);
     await appendFile(filePath, `${JSON.stringify(stamped)}\n`, 'utf8');
 
+    // Self-bound (the weeks-bar): an observability sink must cap its own growth — it cannot rely on a consumer
+    // to prune. `stat` is O(1), so appends stay amortized-O(1); the O(n) prune fires only when the file crosses
+    // the byte high-water. Best-effort: a prune failure must NEVER fail the append (the event is already durable).
+    try {
+        if ((await stat(filePath)).size > HEAL_LEDGER_PRUNE_TRIGGER_BYTES) {
+            await pruneHealLedger({dir});
+        }
+    } catch (error) {
+        // prune is best-effort; the append already succeeded — observability must not break the recovery loop
+    }
+
     return filePath;
 }
 
@@ -89,6 +115,51 @@ export async function readHealLedger({dir} = {}) {
 }
 
 /**
+ * @summary Bounds the append-only ledger so it cannot grow without limit over the weeks-bar — an observability
+ * sink must self-bound (it cannot rely on a consumer to prune; the unbounded-growth class of the orchestrator
+ * log). Retains the most-recent `maxEvents` events PLUS every `freeze` whose collection is STILL in the
+ * currently-frozen set: those freezes are STATE-bearing — dropping a still-in-effect one would silently
+ * un-freeze the collection in {@link summarizeHealLedger}'s fold (a correctness bug, not just lost history).
+ * Rewrites atomically (tmp + rename) in `at`-order so a crash mid-prune cannot corrupt the ledger and the
+ * append-order≡time-order contract holds. Fail-safe by caller: a parse error in `readHealLedger` already
+ * degrades to `[]`, so a corrupt ledger prunes to nothing rather than crashing the loop.
+ * @param {Object} options
+ * @param {String} options.dir The durable state directory.
+ * @param {Number} [options.maxEvents=MAX_HEAL_LEDGER_EVENTS] Cap on retained point-in-time events.
+ * @returns {Promise<{kept: Number, dropped: Number}>} Counts after the prune (a no-op returns `dropped: 0`).
+ */
+export async function pruneHealLedger({dir, maxEvents = MAX_HEAL_LEDGER_EVENTS} = {}) {
+    const events = await readHealLedger({dir});
+
+    if (events.length <= maxEvents) {
+        return {kept: events.length, dropped: 0};
+    }
+
+    const atOf = event => Number.isFinite(event?.at) ? event.at : -Infinity,
+          // The currently-frozen set folded from the FULL stream — its freezes must survive the prune.
+          frozen     = new Set(summarizeHealLedger(events).currentlyFrozen),
+          // Most-recent `maxEvents` by time (same object refs as `events`, so the Set dedup below is by identity).
+          recent     = [...events].sort((a, b) => atOf(b) - atOf(a)).slice(0, maxEvents),
+          keptSet    = new Set(recent);
+
+    for (const event of events) {
+        if (event?.type === HEAL_LEDGER_FROZEN_TRANSITIONS.FREEZE &&
+            typeof event.collection === 'string' && frozen.has(event.collection)) {
+            keptSet.add(event); // force-keep a state-bearing freeze even if older than the recent window
+        }
+    }
+
+    const kept     = [...keptSet].sort((a, b) => atOf(a) - atOf(b)),
+          filePath = getHealLedgerFilePath(dir),
+          tmpPath  = `${filePath}.tmp`;
+
+    await writeFile(tmpPath, kept.map(event => JSON.stringify(event)).join('\n') + '\n', 'utf8');
+    await rename(tmpPath, filePath); // atomic swap — a crash mid-write leaves the original ledger intact
+
+    return {kept: kept.length, dropped: events.length - kept.length};
+}
+
+/**
  * @summary Folds a heal-event stream into the queryable immune-system status surface: totals, counts by
  * status and by type, the currently-frozen set (freeze adds, unfreeze removes — last transition wins), and the
  * latest event timestamp. Pure — no I/O; the caller reads the ledger then summarizes.
@@ -96,7 +167,11 @@ export async function readHealLedger({dir} = {}) {
  * @returns {Object} `{total, byStatus, byType, currentlyFrozen, lastEventAt}`.
  */
 export function summarizeHealLedger(events = []) {
-    const rows     = Array.isArray(events) ? events : [],
+    const atOf = event => Number.isFinite(event?.at) ? event.at : -Infinity,
+          // Fold the frozen-set in TIME order, not append order — backfill / out-of-order / concurrent producers
+          // must not flip "last transition wins" the wrong way. Stable sort keeps untimed events (at=-Infinity)
+          // ahead of timed ones, so any timed transition overrides an untimed one.
+          rows     = (Array.isArray(events) ? events : []).slice().sort((a, b) => atOf(a) - atOf(b)),
           byStatus = {},
           byType   = {},
           frozen   = new Set();
