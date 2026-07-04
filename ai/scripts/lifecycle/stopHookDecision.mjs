@@ -137,25 +137,128 @@ export function isOperatorInLoop({stopHookActive, promptingText = ''}) {
 }
 
 /**
+ * MCP tool-name suffixes whose successful invocation constitutes a FORWARD ARTIFACT — externally
+ * durable work-product (a ticket, a discussion, a formal review, a native issue relationship).
+ * Matched by suffix so the server prefix (`mcp__<server>__`) stays deployment-agnostic.
+ * @member {String[]} FORWARD_ARTIFACT_MCP_TOOLS
+ */
+export const FORWARD_ARTIFACT_MCP_TOOLS = [
+    'create_issue',
+    'create_discussion',
+    'manage_pr_review',
+    'manage_discussion',
+    'manage_discussion_comment',
+    'update_issue_relationship'
+];
+
+/**
+ * Bash commands that constitute a forward artifact: a commit, a PR creation, or a substantive
+ * GitHub write (comments / reviews / pull mutations) through the REST fallback. Deliberately
+ * NARROW — reads, checks, greps and test runs never match.
+ * @member {RegExp} FORWARD_ARTIFACT_BASH_PATTERN
+ */
+export const FORWARD_ARTIFACT_BASH_PATTERN =
+    /\bgit\b[^\n]*\bcommit\b|\bgh pr create\b|\bgh api\b[^\n]*-X (POST|PATCH)\b[^\n]*(comments|reviews|pulls|issues)/;
+
+/**
+ * @summary Detects FORWARD ARTIFACTS produced in the CURRENT turn from a Claude Code JSONL
+ * transcript — the mechanical evidence half of the productive-terminal bit.
+ *
+ * Walks backward to the most recent user record carrying text (the prompting boundary — forced
+ * continuations included, so each hook-chained continuation must earn its own exemption) and
+ * collects assistant `tool_use` blocks after it whose tool matches the forward-artifact sets.
+ * Evidence is transcript-derived, never self-declared: prose in the final message cannot produce
+ * a match, which is what distinguishes this bit from the retired `verdict.valid → allow` branch
+ * (self-attested declarations, the announce-without-execute loophole).
+ * @param {String} jsonl Raw Claude Code JSONL transcript content.
+ * @returns {String[]} Artifact evidence descriptors (tool names / command heads), empty when none.
+ */
+export function detectForwardArtifacts(jsonl = '') {
+    const lines   = jsonl.split('\n'),
+          records = [];
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try { records.push(JSON.parse(trimmed)); } catch { /* tolerate malformed lines */ }
+    }
+
+    // find the prompting boundary: the last user record with actual text blocks (tool_result-only
+    // user records are transport, not prompts)
+    let boundary = -1;
+    for (let i = records.length - 1; i >= 0; i--) {
+        const message = records[i].message || records[i];
+        if ((message.role || records[i].type) !== 'user') continue;
+
+        const content = message.content;
+        const hasText = typeof content === 'string' ? content.trim().length > 0 :
+            Array.isArray(content) && content.some(block => block?.type === 'text' && block.text?.trim());
+
+        if (hasText) { boundary = i; break; }
+    }
+
+    const evidence = [];
+
+    for (let i = boundary + 1; i < records.length; i++) {
+        const message = records[i].message || records[i];
+        if ((message.role || records[i].type) !== 'assistant' || !Array.isArray(message.content)) continue;
+
+        for (const block of message.content) {
+            if (block?.type !== 'tool_use' || typeof block.name !== 'string') continue;
+
+            if (FORWARD_ARTIFACT_MCP_TOOLS.some(suffix => block.name.endsWith(suffix))) {
+                evidence.push(block.name);
+                continue;
+            }
+
+            if (block.name === 'Bash' && typeof block.input?.command === 'string' &&
+                FORWARD_ARTIFACT_BASH_PATTERN.test(block.input.command)) {
+                evidence.push(`Bash:${block.input.command.slice(0, 60)}`);
+            }
+        }
+    }
+
+    return evidence;
+}
+
+/**
  * @summary Shared no-hold Stop-hook decision. The one voluntary allow is live operator dialogue;
- * every other turn-end is blocked when the harness has a proven block/inject contract, or would-block
- * when dry-run / fail-open transport semantics apply. The `verdict` reason is evidence, not a gate.
+ * a PRODUCTIVE terminal (valid lane-state record AND transcript-evidenced forward artifacts in the
+ * current turn — the explicit accept bit) also allows; every other turn-end is blocked when the
+ * harness has a proven block/inject contract, or would-block when dry-run / fail-open transport
+ * semantics apply. The `verdict` reason is evidence, not a gate.
+ *
+ * Design history (load-bearing): the earlier unconditional `verdict.valid → allow` branch was
+ * removed because a self-attested lane-state block is gameable by announce-without-execute. The
+ * productive-terminal bit is NOT that branch returning: it additionally requires artifacts the
+ * agent cannot produce by prose ({@link detectForwardArtifacts} — transcript tool_use records),
+ * so declaration-only terminals still refuse while artifact-shipping terminals stop taxing the
+ * shared token budget (the empirical corpus lives on the accept-bit ticket).
  * @param {{valid: Boolean, reason: String}} verdict
  * @param {Object} [options]
  * @param {Boolean} [options.enforcing=false]
  * @param {Boolean} [options.operatorInLoop=false]
  * @param {Boolean} [options.blockInjectionSupported=true]
  * @param {String} [options.blockUnsupportedReason='']
+ * @param {String[]} [options.artifactEvidence=[]] Forward artifacts detected in the current turn.
  * @returns {{action: ('allow'|'block'|'would-block'), reason: String}}
  */
 export function decideStopHookAction(verdict, {
     enforcing               = false,
     operatorInLoop          = false,
     blockInjectionSupported = true,
-    blockUnsupportedReason  = ''
+    blockUnsupportedReason  = '',
+    artifactEvidence        = []
 } = {}) {
     if (operatorInLoop) {
         return {action: 'allow', reason: 'live operator dialogue — yielding for the human turn'};
+    }
+
+    if (verdict.valid && artifactEvidence.length > 0) {
+        return {
+            action: 'allow',
+            reason: `productive terminal — valid lane-state + forward artifacts this turn: ${artifactEvidence.join(', ')}`
+        };
     }
 
     if (enforcing && blockInjectionSupported) {
