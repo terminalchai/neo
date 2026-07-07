@@ -99,6 +99,69 @@ test.describe('Fleet cockpit — activity feed binding (loadActivity, #14868)', 
     });
 });
 
+test.describe('Fleet cockpit — live roster binding (loadRoster, #13015)', () => {
+    let FleetCockpit;
+
+    const clearBridge = () => { delete globalThis.AgentOS };
+
+    // a spy grid: loadRoster calls grid.set({adapterState, agents}) once it has a live roster; the spy
+    // records what it set, so an untouched 'unset' proves the fail-closed (sample-kept) path.
+    const makeGrid = () => ({adapterState: 'unset', agents: 'unset', set(config) { Object.assign(this, config) }});
+
+    const routeLoadRoster = async bridge => {
+        bridge ? (globalThis.AgentOS = {fleet: {registryBridge: bridge}}) : clearBridge();
+
+        const grid    = makeGrid(),
+              cockpit = {getReference: reference => reference === 'fleet-grid' ? grid : null};
+
+        await FleetCockpit.prototype.loadRoster.call(cockpit);
+
+        return grid
+    };
+
+    test.beforeAll(async () => {
+        FleetCockpit = (await import('../../../../../../../apps/agentos/view/fleet/FleetCockpit.mjs')).default
+    });
+
+    test.afterEach(() => clearBridge());
+
+    test('no bridge → keeps the fixture sample (fail-closed, grid untouched)', async () => {
+        expect((await routeLoadRoster(null)).adapterState).toBe('unset')
+    });
+
+    test('empty roster → keeps the sample, never blanks the grid', async () => {
+        expect((await routeLoadRoster({listAgents: async () => []})).adapterState).toBe('unset')
+    });
+
+    test('a thrown source → fail-closed, keeps the sample', async () => {
+        expect((await routeLoadRoster({listAgents: async () => { throw new Error('roster boom') }})).adapterState).toBe('unset')
+    });
+
+    test('live roster → maps registry defs + merges runtime state; DTO-absent display fields stay null (never invented)', async () => {
+        const grid = await routeLoadRoster({
+            listAgents        : async () => [
+                {id: 'neo-x', githubUsername: 'neo-x', metadata: {avatarUrl: 'x.png'}},
+                {id: 'neo-y', githubUsername: 'neo-y', metadata: {}}
+            ],
+            fleetRuntimeStatus: async () => [{agentId: 'neo-x', state: 'running'}]
+        });
+
+        expect(grid.adapterState).toBe('live');
+        expect(grid.agents).toEqual([
+            {agentId: 'neo-x', avatarUrl: 'x.png', displayName: 'neo-x', engineTag: null, family: null, laneLine: null, state: 'running'},
+            {agentId: 'neo-y', avatarUrl: null,    displayName: 'neo-y', engineTag: null, family: null, laneLine: null, state: 'off'}
+        ])
+    });
+
+    test('forward-compatible: display fields the DTO DOES carry (family / engineTag / displayName) pass through', async () => {
+        const grid = await routeLoadRoster({
+            listAgents: async () => [{id: 'neo-z', metadata: {family: 'gpt', engineTag: 'gpt-5.5', displayName: 'Zed'}}]
+        });
+
+        expect(grid.agents[0]).toMatchObject({agentId: 'neo-z', family: 'gpt', engineTag: 'gpt-5.5', displayName: 'Zed'})
+    });
+});
+
 test.describe('Fleet cockpit — whole-fleet control (B4, #14611)', () => {
     let FleetCockpitController;
 

@@ -96,9 +96,10 @@ class FleetCockpit extends Container {
                 handler: 'onStartFleet'
             }]
         }, {
-            module: FleetGrid,
-            flex  : 1.55,
-            agents: FIXTURE_ROSTER
+            module   : FleetGrid,
+            flex     : 1.55,
+            reference: 'fleet-grid',
+            agents   : FIXTURE_ROSTER // a representative sample until loadRoster wires the live fleet
         }, {
             module      : ActivityStream,
             flex        : 1,
@@ -109,12 +110,13 @@ class FleetCockpit extends Container {
     }
 
     /**
-     * @summary On construct, bind the activity stream to the live fleet feed.
+     * @summary On construct, bind the activity stream + the roster to the live fleet.
      * @param {...*} args
      */
     onConstructed(...args) {
         super.onConstructed(...args);
-        this.loadActivity()
+        this.loadActivity();
+        this.loadRoster()
     }
 
     /**
@@ -149,6 +151,64 @@ class FleetCockpit extends Container {
             // not-wired / absent bridge → keep the honestly-labelled 'sample' seed
         } catch (error) {
             // fail-closed: the sample seed stays rather than blanking the feed
+        }
+    }
+
+    /**
+     * @summary Replace the fixture roster with the LIVE fleet so the cockpit renders whoever is
+     * registered — not the built-in seven. Polls `listAgents` (the registry roster) + `fleetRuntimeStatus`
+     * (the per-agent process state) on the injected bridge and maps them onto the card row shape. Display
+     * fields the cockpit DTO does not yet surface (`family` / `engineTag` / `laneLine` — the pending
+     * registry↔identity join) pass through as whatever the def carries, else `null`, so the roster goes
+     * live now and fills in as the producer lands (`avatarUrl` already has a clean source). Absent bridge /
+     * empty roster / a thrown source → keep the honestly-labelled fixture sample; fail closed rather than
+     * blanking the grid or inventing a fleet.
+     * @protected
+     */
+    async loadRoster() {
+        let me     = this,
+            grid   = me.getReference('fleet-grid'),
+            bridge = globalThis.AgentOS?.fleet?.registryBridge;
+
+        if (!grid || typeof bridge?.listAgents !== 'function') {
+            return
+        }
+
+        try {
+            const defs = await bridge.listAgents() ?? [];
+
+            if (!Array.isArray(defs) || defs.length < 1) {
+                return // no live roster → keep the honestly-labelled fixture sample
+            }
+
+            const stateById = {};
+
+            if (typeof bridge.fleetRuntimeStatus === 'function') {
+                const runtime = await bridge.fleetRuntimeStatus() ?? [];
+
+                Array.isArray(runtime) && runtime.forEach(row => {
+                    stateById[row.agentId] = row.state
+                })
+            }
+
+            grid.set({
+                adapterState: 'live',
+                agents      : defs.map(def => {
+                    const meta = def.metadata ?? {};
+
+                    return {
+                        agentId    : def.id,
+                        avatarUrl  : meta.avatarUrl   ?? null,
+                        displayName: meta.displayName ?? def.githubUsername ?? def.id,
+                        engineTag  : meta.engineTag   ?? null,
+                        family     : meta.family      ?? null,
+                        laneLine   : meta.laneLine    ?? null,
+                        state      : stateById[def.id] ?? 'off'
+                    }
+                })
+            })
+        } catch (error) {
+            // fail-closed: the honestly-labelled fixture sample stays rather than blanking the grid
         }
     }
 }
