@@ -137,6 +137,13 @@ test.describe('#14911 probe 2 — worker vnode vs main-thread DOM at corpse-time
     });
 
     test('variant G — reveal+pin driven through rail instance methods in one burst (the race, no pointer)', async ({ page, neuralLink }) => {
+        // Collision telemetry: logVdomUpdateCollisions prints yield decisions from the app worker.
+        const collisionLog = [];
+        page.on('console', msg => {
+            const text = msg.text();
+            /vdom (child|parent) update conflict/.test(text) && collisionLog.push(text.slice(0, 180))
+        });
+
         await page.goto('/examples/dashboard/dock/');
         await page.waitForTimeout(2500);
 
@@ -166,6 +173,9 @@ test.describe('#14911 probe 2 — worker vnode vs main-thread DOM at corpse-time
         console.log('[probe2][G] rail DOM after method-driven reveal+pin burst:', railDom,
             '| worker pinned:', model?.items?.inspector?.pinned,
             '(>0 = RACE CAPTURED without pointer; 0 = the native pointer path itself is load-bearing)');
+
+        console.log('[probe2][G] collision log entries:', collisionLog.length);
+        collisionLog.slice(0, 10).forEach(line => console.log('[probe2][G][collision]', line));
 
         expect(true).toBe(true)
     });
