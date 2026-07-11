@@ -175,10 +175,14 @@ Named perspectives collect multiple saved layouts without choosing a storage bac
   "activeLayoutId": "operator-default",
   "layouts": {
     "operator-default": {
-      "schema": "neo.harness.dockLayout.v1",
+      "schema": "neo.harness.dockLayout.v2",
       "layoutId": "operator-default",
       "title": "Operator Default",
-      "dockZone": {}
+      "perspectiveName": "Operator Default",
+      "captureScope": "window",
+      "windowFingerprint": null,
+      "dockZone": {},
+      "metadata": {}
     }
   },
   "metadata": {},
@@ -190,6 +194,7 @@ Rules:
 
 - `layouts` is keyed by each saved layout's `layoutId`; the key and wrapper id must match.
 - `activeLayoutId` must name an existing layout whenever the collection contains layouts.
+- Collection entries are `dockLayout.v2` records — the writer emits nothing else. A legacy `dockLayout.v1` entry is READ-state only: loads migrate it forward with honest defaults (`captureScope: 'window'`, `windowFingerprint: null`) and re-commit the migrated record, so collections converge to v2.
 - Collection and saved-layout metadata are JSON-only and must not contain secrets, PATs, credentials, functions, DOM nodes, or live components.
 - Restoring a perspective must go through `restoreSavedLayout()` so the saved-layout schema, dock-zone schema, and JSON-only checks stay shared.
 - Removing the active layout requires an explicit replacement id. Do not silently pick a different active layout.
@@ -333,13 +338,15 @@ If neither a live component nor a valid `item.blueprint` exists, the adapter mus
 
 Layout persistence owns saved workspace documents, not drag-time state or component lifetime.
 
-A persisted layout is a small versioned wrapper around the normalized dock-zone model:
+A persisted layout is a small versioned wrapper around the normalized dock-zone model — the current writer (`createSavedLayout` and the capture producers) emits `dockLayout.v2`:
 
 ```json
 {
-  "schema": "neo.harness.dockLayout.v1",
+  "schema": "neo.harness.dockLayout.v2",
   "layoutId": "operator-default",
   "title": "Operator Default",
+  "captureScope": "window",
+  "windowFingerprint": null,
   "dockZone": {
     "schema": "neo.harness.dockZone.v1",
     "root": "root",
@@ -351,17 +358,23 @@ A persisted layout is a small versioned wrapper around the normalized dock-zone 
 }
 ```
 
-Required wrapper fields:
+Wrapper fields the v2 writer always emits:
 
 - `schema`: saved-layout wrapper version. The inner dock-zone document keeps its own `schema`.
 - `layoutId`: stable user/workspace layout identity, distinct from dock item ids.
 - `title`: display label for layout pickers or recovery UIs.
 - `dockZone`: a normalized `neo.harness.dockZone.v1` model after semantic operations have run.
+- `captureScope`: `window` | `topology` (`DockZoneModel.CAPTURE_SCOPES` is the executable SSOT) — which capture tier produced the record.
+- `windowFingerprint`: the shape-only fingerprint the capture producers compute from the PERSISTED tree(s) (`dockShape.v1` for window scope, the composed `dockTopologyShape.v1` for topology scope), or `null` when written outside a producer.
+- `metadata`: JSON-only descriptive data (defaults to `{}`). It must not contain DOM nodes, functions, live component instances, credentials, PATs, access tokens, or harness bridge tokens.
 
-Optional wrapper fields:
+Optional wrapper fields (present only when supplied):
 
 - `revision`: monotonic revision, content version, or adapter-owned equivalent used for conflict/recovery messaging.
-- `metadata`: JSON-only descriptive data. It must not contain DOM nodes, functions, live component instances, credentials, PATs, access tokens, or harness bridge tokens.
+- `perspectiveName`: the product-facing name — resolves first on load; the technical `layoutId` stays addressable.
+- `windowDocuments`: an array of the ADDITIONAL windows' dock-zone documents (slots 1..N; slot 0 stays `dockZone`) — valid on `captureScope: 'topology'` records only, validator-enforced.
+
+Legacy: `dockLayout.v1` records (no perspective fields) are read-path only — `restoreSavedLayout()` / `migrateSavedLayout()` migrate them forward with honest defaults (`captureScope: 'window'`, `windowFingerprint: null`); the writer never emits v1.
 
 Schema-name row (the canonical vocabulary both tiers share — the design record's capture-scope amendment is the prescriptive side of this row):
 
