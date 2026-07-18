@@ -1034,8 +1034,9 @@ async function deliverViaCodexAppServer(subscription, digest, evidenceLabel = ''
  *    supervisor, never a child session, runs the hook.
  * 2. `ai/services/fleet/opencodeWakeEnvelopePlugin.mjs` — the event-driven writer for
  *    TUI/CLI sessions where it loads (its child-session retarget guard stays authoritative
- *    there). Both producers write the IDENTICAL shape for the same session, so
- *    last-writer-wins is a no-op; a third producer must update this contract, never drift it.
+ *    there). Both producers write the IDENTICAL shape, and the later write is always the MORE
+ *    CURRENT session — so last-writer-wins converges, never races (a third producer must
+ *    preserve that property: writing a stale session is the one drift this contract forbids).
  *
  * Probe evidence (2026-07-18, seat `@neo-kimi-phoebe`, OpenCode desktop 1.18.3): embedded
  * server on a random localhost port, basic auth accepted from the seat's spawn env, and a
