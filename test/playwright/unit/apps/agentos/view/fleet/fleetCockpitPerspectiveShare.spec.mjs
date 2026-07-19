@@ -71,4 +71,20 @@ test.describe('Fleet cockpit — perspective share round-trip', () => {
 
         store.destroy()
     });
+
+    test('the composition-host contract accessors resolve on the REAL cockpit prototype — the public seams a demo host drives, with each reference NAME pinned here, at the source (a rename breaks THIS test, never the host silently)', () => {
+        // capability accessors expose the predicate / the await — never the @protected bookkeeping
+        expect(proto.isAgentDetailDetached.call({detachedDetail: null})).toBe(false);
+        expect(proto.isAgentDetailDetached.call({detachedDetail: {windowName: 'x'}})).toBe(true);
+
+        // whenProjectionSettled always yields a Promise: the live chain when present, else resolved
+        const chain = Promise.resolve('drained');
+        expect(proto.whenProjectionSettled.call({refreshPromise: chain})).toBe(chain);
+        expect(proto.whenProjectionSettled.call({refreshPromise: null})).toBeInstanceOf(Promise);
+
+        // the child accessors centralize the reference id on the cockpit — the rename guard, here
+        const byName = name => `ref:${name}`;
+        expect(proto.getActivityStream.call({getReference: byName})).toBe('ref:activity-stream');
+        expect(proto.getFleetGrid.call({getReference: byName})).toBe('ref:fleet-grid')
+    });
 });

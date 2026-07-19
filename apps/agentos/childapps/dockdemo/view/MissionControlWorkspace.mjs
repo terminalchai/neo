@@ -197,7 +197,7 @@ class MissionControlWorkspace extends Container {
 
         // fail-closed preconditions for a deterministic take: a detached detail pane belongs to a
         // previous (possibly failed) vessel cycle — reattach is a host decision, never implicit.
-        if (cockpit?.detachedDetail) {
+        if (cockpit?.isAgentDetailDetached()) {
             return {completed: false, cueErrors: [], errors: ['agent-detail is detached — reattach before a take'], log: []}
         }
 
@@ -225,7 +225,7 @@ class MissionControlWorkspace extends Container {
         try {
             // REPLAY contract: every take starts from the screenplay's own opening stage.
             me.resetTourStage();
-            await cockpit.refreshPromise;
+            await cockpit.whenProjectionSettled();
 
             const result = await me.tourRunner.start();
 
@@ -272,7 +272,7 @@ class MissionControlWorkspace extends Container {
         if (!restore) return;
 
         me.tourStreamRestore = null;
-        me.cockpit?.getReference('activity-stream')?.set(restore)
+        me.cockpit?.getActivityStream()?.set(restore)
     }
 
     /**
@@ -369,7 +369,7 @@ class MissionControlWorkspace extends Container {
                 // default), TOUR provenance (never a Memory Core source), the adapter state is NOT
                 // touched (a sample surface stays labeled sample), and the displaced owner-held
                 // state is captured once for the take-terminal restore.
-                const stream = cockpit.getReference('activity-stream');
+                const stream = cockpit.getActivityStream();
 
                 if (!stream) throw new Error('no activity stream is mounted');
 
@@ -396,7 +396,7 @@ class MissionControlWorkspace extends Container {
                 // NAME-addressed against the public roster (deterministic across runs), through the
                 // production selection seam — the same path the operator's click drives
                 const controller = cockpit.getController(),
-                      grid       = cockpit.getReference('fleet-grid'),
+                      grid       = cockpit.getFleetGrid(),
                       record     = grid?.store?.items?.find(item => item.agentId === cue.name);
 
                 if (!record) throw new Error(`no roster resident "${cue.name}"`);

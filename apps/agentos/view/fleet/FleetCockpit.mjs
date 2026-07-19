@@ -561,12 +561,13 @@ class FleetCockpit extends Container {
      */
     returningTearOutPanes = {}
     /**
-     * The cockpit-owned dock seam instance — the SAME `execute_dock_operation` path a live
-     * agent drives, injected into the tour runner so scripted ops and agent ops are one code
-     * path (this holder already implements the full contract: `getDockZoneDocument` /
-     * `applyDockZoneOperation` / `onDockZoneDocumentChange`).
+     * The cockpit-owned dock seam instance — the SAME `execute_dock_operation` path a live agent
+     * drives (this holder already implements the full contract: `getDockZoneDocument` /
+     * `applyDockZoneOperation` / `onDockZoneDocumentChange`). Part of the cockpit's PUBLIC
+     * composition contract: a composing host reads this seam and injects it into that host's own
+     * tour runner, so scripted ops and agent ops stay one code path — hence deliberately not
+     * `@protected`.
      * @member {Neo.ai.client.DockService|null} dockService=null
-     * @protected
      */
     dockService = null
     /**
@@ -1221,6 +1222,51 @@ class FleetCockpit extends Container {
      */
     getAgentDetailPane() {
         return this.detachedDetailPane || this.tearOutPaneHandles?.detail || this.getReference('agent-detail')
+    }
+
+    /**
+     * @summary Is the agent-detail inspector currently OUT of this cockpit's projected tree? A
+     * composing host reads this predicate as a fail-closed pre-take guard — a detached pane belongs
+     * to a prior (possibly failed) vessel cycle, and reattaching is a host decision, never an
+     * implicit tour side-effect. Exposes the CAPABILITY, not the {@link #detachedDetail} bookkeeping
+     * shape (which stays `@protected`).
+     * @returns {Boolean} `true` while the inspector is detached (click pop-out OR gesture tear-out).
+     */
+    isAgentDetailDetached() {
+        return !!this.detachedDetail
+    }
+
+    /**
+     * @summary The current projection-settle await — resolves once the serialized commit chain
+     * ({@link #refreshPromise}) has drained. A composing host awaits this before a scripted take so
+     * a replay always opens from a settled stage, never mid-transaction. Exposes the settle
+     * CAPABILITY, not the raw queue field (which stays `@protected`); always returns a Promise.
+     * @returns {Promise} Resolves when the pending projection chain settles (immediately if idle).
+     */
+    whenProjectionSettled() {
+        return this.refreshPromise || Promise.resolve()
+    }
+
+    /**
+     * @summary Resolve the live activity-stream surface for a composing host — the same reference
+     * the cockpit's own commit loop reaches. Centralizes the `'activity-stream'` reference name as
+     * the cockpit's contract (mirrors {@link #getAgentDetailPane}) so a host never couples to the
+     * internal reference id, and a rename stays a one-file change.
+     * @returns {AgentOS.view.fleet.ActivityStream|null} The stream, or `null` before it mounts.
+     */
+    getActivityStream() {
+        return this.getReference('activity-stream')
+    }
+
+    /**
+     * @summary Resolve the live fleet-grid surface for a composing host — the roster grid whose
+     * store a host drills through the production selection seam. Centralizes the `'fleet-grid'`
+     * reference name as the cockpit's contract (mirrors {@link #getAgentDetailPane}) so a host never
+     * couples to the internal reference id, and a rename stays a one-file change.
+     * @returns {AgentOS.view.fleet.FleetGrid|null} The fleet grid, or `null` before it mounts.
+     */
+    getFleetGrid() {
+        return this.getReference('fleet-grid')
     }
 
     /**

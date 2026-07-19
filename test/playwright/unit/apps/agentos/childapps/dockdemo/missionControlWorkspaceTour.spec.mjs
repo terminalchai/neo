@@ -115,7 +115,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
     });
 
     test('a detached detail pane on the composed cockpit refuses the take fail-closed — reattach is a host decision, never an implicit tour side-effect', async () => {
-        const result = await proto.playFusionTour.call({playTour: proto.playTour, tourRunner: null, cockpit: {detachedDetail: {windowName: 'x'}}});
+        const result = await proto.playFusionTour.call({playTour: proto.playTour, tourRunner: null, cockpit: {isAgentDetailDetached: () => true}});
 
         expect(result.completed).toBe(false);
         expect(result.errors[0]).toContain('reattach before a take')
@@ -128,12 +128,9 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
         const host = {
             tourStreamRestore: null,
             cockpit          : {
-                getReference: name => name === 'activity-stream'
-                    ? {adapterState: 'sample', events: [{agentId: 'owner-held'}], set: config => streamSets.push(config)}
-                    : name === 'fleet-grid'
-                        ? {store: {items: [{agentId: 'neo-fable'}, {agentId: 'neo-opus-ada'}]}}
-                        : null,
-                getController: () => ({onAgentSelect: data => selected.push(data.agentId)})
+                getActivityStream: () => ({adapterState: 'sample', events: [{agentId: 'owner-held'}], set: config => streamSets.push(config)}),
+                getFleetGrid     : () => ({store: {items: [{agentId: 'neo-fable'}, {agentId: 'neo-opus-ada'}]}}),
+                getController    : () => ({onAgentSelect: data => selected.push(data.agentId)})
             }
         };
 
@@ -157,7 +154,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
 
         // fail-closed refusals: unknown resident, missing stream, and every dishonest count
         await expect(proto.executeTourCue.call(host, {type: 'drill', name: 'no-such-agent'})).rejects.toThrow('no roster resident');
-        await expect(proto.executeTourCue.call({cockpit: {getReference: () => null}}, {type: 'activity-burst', count: 3})).rejects.toThrow('no activity stream');
+        await expect(proto.executeTourCue.call({cockpit: {getActivityStream: () => null}}, {type: 'activity-burst', count: 3})).rejects.toThrow('no activity stream');
         for (const bad of [undefined, 0, -5, 2.5, 201, 'many']) {
             await expect(proto.executeTourCue.call(host, {type: 'activity-burst', count: bad}), `count "${bad}" must refuse`)
                 .rejects.toThrow('explicit integer count')
@@ -168,7 +165,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
         const streamSets = [];
         const host       = {
             tourStreamRestore: {adapterState: 'sample', events: [{agentId: 'owner-held'}]},
-            cockpit          : {getReference: name => name === 'activity-stream' ? {set: config => streamSets.push(config)} : null}
+            cockpit          : {getActivityStream: () => ({set: config => streamSets.push(config)})}
         };
 
         proto.restoreTourStream.call(host);
@@ -195,7 +192,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
             onTourComplete: () => {},
             setTourCaption: () => {},
             // the composed cockpit: refresh rejects after ownership is claimed
-            cockpit: {id: 'truth-stage', dockService: null, detachedDetail: null, refreshPromise: Promise.reject(new Error('refresh rejected by the falsifier'))}
+            cockpit: {id: 'truth-stage', dockService: null, isAgentDetailDetached: () => false, whenProjectionSettled: () => Promise.reject(new Error('refresh rejected by the falsifier'))}
         };
 
         const report = await proto.playFusionTour.call(host);
@@ -213,6 +210,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
     test('single-flight under CONCURRENCY: ownership is claimed before any await, so a second call refuses while the first is parked in the refresh window', async () => {
         // hold the pre-start refresh window OPEN — the exact window the falsifier exploited
         let releaseRefresh;
+        const refreshGate = new Promise(resolve => releaseRefresh = resolve);
 
         const host = {
             playTour         : proto.playTour,
@@ -223,7 +221,7 @@ test.describe('Mission-control demo host — tour hosting seam over the composed
             onTourBeat       : () => {},
             onTourComplete   : () => {},
             setTourCaption   : () => {},
-            cockpit          : {id: 'concurrency-stage', dockService: null, detachedDetail: null, refreshPromise: new Promise(resolve => releaseRefresh = resolve)}
+            cockpit          : {id: 'concurrency-stage', dockService: null, isAgentDetailDetached: () => false, whenProjectionSettled: () => refreshGate}
         };
 
         const first  = proto.playFusionTour.call(host).catch(error => ({completed: false, errors: [String(error)], crashed: true})),
