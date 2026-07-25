@@ -992,8 +992,7 @@ export function getWakeDeliverySeries({since = null, until = null} = {}) {
           rows = sqlite.prepare(`
               SELECT d.target                                                     AS recipient,
                      COUNT(*)                                                     AS deliveries,
-                     SUM(CASE WHEN json_extract(m.data, '$.properties.wakeSuppressed') = 1 THEN 1 ELSE 0 END) AS suppressed,
-                     SUM(CASE WHEN EXISTS (SELECT 1 FROM Edges s WHERE s.source = m.id AND s.type = 'SENT_TO' AND s.target = 'AGENT:*') THEN 1 ELSE 0 END) AS fromBroadcast
+                     SUM(CASE WHEN json_extract(m.data, '$.properties.wakeSuppressed') = 1 THEN 1 ELSE 0 END) AS suppressed
                 FROM Nodes m
                 JOIN Edges d ON d.source = m.id AND d.type = 'DELIVERED_TO'
                WHERE ${where}
